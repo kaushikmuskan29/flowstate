@@ -225,45 +225,58 @@ export default function App() {
           <h2 className="section-title">Submit Job</h2>
           <form onSubmit={handleSubmit}>
             <div className="form-row">
-              <select value={jobType} onChange={(e) => setJobType(e.target.value)}>
-                <option value="email.send">email.send</option>
-                <option value="echo">echo</option>
-                <option value="sleep">sleep</option>
-                <option value="fail">fail</option>
-                <option value="workflow.step">workflow.step</option>
-              </select>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(Number(e.target.value))}
-              >
-                <option value={2}>High (2)</option>
-                <option value={1}>Normal (1)</option>
-                <option value={0}>Low (0)</option>
-              </select>
-              <input
-                type="number"
-                min={0}
-                value={delayMs}
-                onChange={(e) => setDelayMs(Number(e.target.value))}
-                placeholder="Delay ms"
-                style={{ width: 110 }}
-              />
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.75rem", color: "var(--muted)" }}>
+                Job Type
+                <select value={jobType} onChange={(e) => setJobType(e.target.value)}>
+                  <option value="email.send">email.send</option>
+                  <option value="echo">echo</option>
+                  <option value="sleep">sleep</option>
+                  <option value="fail">fail</option>
+                  <option value="workflow.step">workflow.step</option>
+                </select>
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.75rem", color: "var(--muted)" }}>
+                Priority
+                <select
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
+                >
+                  <option value={2}>High (2)</option>
+                  <option value={1}>Normal (1)</option>
+                  <option value={0}>Low (0)</option>
+                </select>
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.75rem", color: "var(--muted)" }}>
+                Delay (ms)
+                <input
+                  type="number"
+                  min={0}
+                  value={delayMs}
+                  onChange={(e) => setDelayMs(Number(e.target.value))}
+                  placeholder="Delay ms"
+                  style={{ width: 110 }}
+                />
+              </label>
             </div>
             <div className="form-row">
-              <input
-                value={payloadText}
-                onChange={(e) => setPayloadText(e.target.value)}
-                placeholder='{"key":"value"}'
-                style={{ flex: 1 }}
-              />
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.75rem", color: "var(--muted)", flex: 1 }}>
+                Payload (JSON)
+                <input
+                  value={payloadText}
+                  onChange={(e) => setPayloadText(e.target.value)}
+                  placeholder='{"key":"value"}'
+                />
+              </label>
             </div>
-            <div className="form-row">
-              <input
-                value={parentJobId}
-                onChange={(e) => setParentJobId(e.target.value)}
-                placeholder="Parent job ID (optional workflow dependency)"
-                style={{ flex: 1 }}
-              />
+            <div className="form-row" style={{ alignItems: "flex-end" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: "0.75rem", color: "var(--muted)", flex: 1 }}>
+                Parent Job ID (optional workflow)
+                <input
+                  value={parentJobId}
+                  onChange={(e) => setParentJobId(e.target.value)}
+                  placeholder="Parent job ID (optional workflow dependency)"
+                />
+              </label>
               <button type="submit" disabled={submitting}>
                 {submitting ? "Sending..." : "Enqueue"}
               </button>
