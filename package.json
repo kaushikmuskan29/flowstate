@@ -1,0 +1,20 @@
+{
+  "name": "flowstate",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Distributed job scheduler and workflow engine built with Node.js, TypeScript, PostgreSQL, Redis Lua scripts, React, and WebSockets.",
+  "scripts": {
+    "build:backend": "npm --prefix backend run build",
+    "build:dashboard": "npm --prefix dashboard run build",
+    "build": "npm run build:backend && npm run build:dashboard",
+    "test:unit": "npm --prefix backend run test:unit",
+    "test:integration": "npm --prefix backend run test:integration",
+    "test": "npm --prefix backend test",
+    "dev:api": "npm --prefix backend run dev:api",
+    "dev:worker": "npm --prefix backend run dev:worker",
+    "dev:dashboard": "npm --prefix dashboard run dev",
+    "migrate": "npm --prefix backend run migrate",
+    "docker:up": "docker compose up --build",
+    "docker:down": "docker compose down -v"
+  }
+}

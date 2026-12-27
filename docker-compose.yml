@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: flowstate
+      POSTGRES_PASSWORD: flowstate
+      POSTGRES_DB: flowstate
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flowstate -d flowstate"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "dist/api-main.js"]
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      FLOWSTATE_API_KEY: ${FLOWSTATE_API_KEY:-fs_dev_local_key_change_me}
+      DATABASE_URL: postgres://flowstate:flowstate@postgres:5432/flowstate
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-1:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "dist/worker-main.js"]
+    environment:
+      NODE_ENV: production
+      WORKER_ID: worker-1
+      WORKER_CONCURRENCY: 2
+      DATABASE_URL: postgres://flowstate:flowstate@postgres:5432/flowstate
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-2:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["node", "dist/worker-main.js"]
+    environment:
+      NODE_ENV: production
+      WORKER_ID: worker-2
+      WORKER_CONCURRENCY: 2
+      DATABASE_URL: postgres://flowstate:flowstate@postgres:5432/flowstate
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+      args:
+        VITE_API_URL: http://localhost:4000
+        VITE_WS_URL: ws://localhost:4000/ws
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  redisdata:
