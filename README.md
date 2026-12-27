@@ -6,9 +6,13 @@ A distributed job scheduler and workflow engine built with **Node.js, TypeScript
 FlowState lets backend applications offload slow or unreliable work (emails, PDFs, invoices, webhooks, multi-step jobs) safely into the background so users never wait and jobs are never lost if Redis or a worker crashes.
 
 ## Demo
+<<<<<<< HEAD
 [Watch FlowState Demo](./flowstate.mp4)
 
 <video src="./flowstate-demo-voiceover.mp4" controls width="100%"></video>
+=======
+- [Watch FlowState Demo](https://drive.google.com/drive/folders/1-URsZKCMf28_qklrDiU4W8Bt9CeUD9xV)
+>>>>>>> 46c2d8b (Link demo video on Google Drive)
 
 ## Architecture
 
