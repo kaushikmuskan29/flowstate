@@ -66,12 +66,12 @@ export class Reconciler {
       }
 
       // 2. Recover jobs whose PostgreSQL write succeeded but Redis write failed
-      const missing = await this.repo.findUnenqueuedJobs(100);
+      const missing = await this.repo.findQueuedJobs(500);
       for (const job of missing) {
         try {
-          await this.queue.enqueue(job.id, job.priority, job.run_at.getTime());
-          await this.repo.markEnqueued(job.id);
-          stats.reenqueuedMissing++;
+          const added = await this.queue.ensureEnqueued(job.id, job.priority, job.run_at.getTime());
+          if (added || job.enqueued_at === null) await this.repo.markEnqueued(job.id);
+          if (added) stats.reenqueuedMissing++;
         } catch (err) {
           logger.warn("reconciler re-enqueue failed", {
             jobId: job.id,

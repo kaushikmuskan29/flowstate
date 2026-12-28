@@ -3,7 +3,7 @@
 A distributed job scheduler and workflow engine built with **Node.js, TypeScript, Express, PostgreSQL, Redis (atomic Lua scripts), React, WebSockets, and Docker Compose** — with **no BullMQ, Temporal, or other queue libraries**.
 
 ## What It Does
-FlowState lets backend applications offload slow or unreliable work (emails, PDFs, invoices, webhooks, multi-step jobs) safely into the background so users never wait and jobs are never lost if Redis or a worker crashes.
+FlowState lets backend applications offload slow or unreliable work into the background. PostgreSQL records job state, while Redis dispatches queued work.
 
 ## Demo
 - [Watch FlowState Demo](https://drive.google.com/drive/folders/1-URsZKCMf28_qklrDiU4W8Bt9CeUD9xV)
@@ -24,8 +24,8 @@ flowchart LR
 - **PostgreSQL is the source of truth; Redis only dispatches.**
 - **Atomic Lua scripts** (`backend/src/lua/scripts.ts`) claim jobs in priority order (`2 → 1 → 0`), promote due delayed jobs, and clean expired leases without race conditions.
 - **At-least-once delivery** with API-level `idempotencyKey` deduplication.
-- **Outbox-style recovery:** if PostgreSQL commits a job but the Redis write fails (or Redis restarts), `enqueued_at` stays `NULL` and the reconciler automatically re-enqueues it using a partial index (`idx_jobs_needs_enqueue`).
-- **Crash recovery:** workers send heartbeats every 3s and renew job leases. If a worker dies mid-job, the reconciler detects `lease_expires_at < NOW()` and requeues the job (or moves it to the DLQ when attempts are exhausted).
+- **Queue reconciliation:** the reconciler checks due queued PostgreSQL jobs against Redis and atomically adds jobs missing from ready, delayed, and processing keys. It recovers failed enqueue writes and Redis data loss without adding a duplicate Redis entry.
+- **Crash recovery:** workers renew every active job lease in PostgreSQL and Redis. Expired PostgreSQL leases are recovered and requeued (or moved to the DLQ when attempts are exhausted). Integration tests cover two concurrent jobs longer than their lease and killing a worker process during a job.
 - **Workflows:** a job with `parentJobId` stays in `pending` until its parent hits `succeeded`, then transitions to `queued` in the same PostgreSQL transaction.
 
 ## Tech Stack
@@ -121,18 +121,14 @@ npm run test:integration
 k6 run -e API_URL=http://localhost:4000 -e API_KEY=fs_dev_local_key_change_me load-tests/jobs-load.js
 ```
 
-### Verified Results
-- **Unit tests:** `7 / 7` passed (`computeBackoffMs`, `createJobSchema`, `listJobsQuerySchema`, `hashApiKey`)
-- **Integration tests (live PostgreSQL + Redis):** `4 / 4` passed:
-  - `deduplicates jobs by idempotencyKey` (`20ms`)
-  - `recovers a job when PostgreSQL write succeeds but Redis enqueue was skipped` (`33ms`)
-  - `runs a child workflow job only after its parent succeeds` (`349ms`)
-  - `recovers a job after a simulated worker crash mid-job` (`237ms`)
-- **Builds:** `backend` (`tsc`) and `dashboard` (`tsc && vite build`) pass cleanly.
-- **k6 Load Test:** Script included in `load-tests/jobs-load.js`. No benchmark numbers are fabricated — run it locally against your stack to record real p95 latency and throughput.
+### Verification
+
+- Unit tests cover backoff calculation, request validation, and API-key hashing.
+- Integration tests require live PostgreSQL and Redis. They cover idempotency, enqueue recovery, workflow execution, expired-lease recovery, concurrent lease renewal, Redis data loss, ownership checks, claim-before-running recovery, and killing a worker process mid-job.
+- Build commands are `npm run build` (backend TypeScript and dashboard Vite build).
+- `load-tests/jobs-load.js` is a k6 load test; run it against a live API to measure throughput and p95 latency.
 
 ## Design Trade-offs
 - **Polling reconciler (2s) vs. CDC/LISTEN-NOTIFY:** simpler and self-healing at the cost of slight extra latency on failure paths.
 - **Single-parent workflows vs. full DAGs:** `parent_job_id` models sequential dependencies cleanly; fan-in DAGs would require a separate `job_dependencies` join table.
 - **Single-node Redis & PostgreSQL:** ideal for local development and portfolio demos; production HA would require managed Postgres replicas and Redis Sentinel/Cluster (plus hash tags on Redis keys for Lua multi-key slot affinity).
-# flowstate

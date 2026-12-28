@@ -19,7 +19,7 @@ export class Worker {
   private readonly leaseMs: number;
   private stopping = false;
   private activeCount = 0;
-  private currentJobId: string | null = null;
+  private readonly activeJobs = new Set<string>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private loops: Promise<void>[] = [];
 
@@ -92,13 +92,13 @@ export class Worker {
         this.workerId,
         this.hostname,
         status,
-        this.currentJobId
+        this.activeJobs.values().next().value ?? null
       );
-      if (this.currentJobId && status === "active") {
-        await Promise.allSettled([
-          this.repo.extendLease(this.currentJobId, this.workerId, this.leaseMs),
-          this.queue.extendLease(this.currentJobId, this.leaseMs),
-        ]);
+      if (status === "active" && this.activeJobs.size > 0) {
+        await Promise.allSettled([...this.activeJobs].flatMap((jobId) => [
+          this.repo.extendLease(jobId, this.workerId, this.leaseMs),
+          this.queue.extendLease(jobId, this.leaseMs),
+        ]));
       }
     } catch (err) {
       logger.warn("heartbeat failed", {
@@ -131,6 +131,10 @@ export class Worker {
       this.activeCount++;
       try {
         await this.processJob(jobId);
+      } catch (err) {
+        logger.error("job processing failed unexpectedly", {
+          workerId: this.workerId, jobId, slot, err: (err as Error).message,
+        });
       } finally {
         this.activeCount--;
       }
@@ -145,7 +149,7 @@ export class Worker {
       return;
     }
 
-    this.currentJobId = job.id;
+    this.activeJobs.add(job.id);
     logger.info("job started", {
       workerId: this.workerId,
       jobId: job.id,
@@ -168,8 +172,10 @@ export class Worker {
       const unlockedChildren = await this.repo.markSucceeded(
         job.id,
         job.attempt_count,
+        this.workerId,
         result
       );
+      if (!unlockedChildren) return;
       await this.queue.ack(job.id);
 
       // Enqueue any workflow child jobs unlocked by this parent completing
@@ -194,9 +200,7 @@ export class Worker {
       clearTimeout(timeoutHandle);
       await this.handleFailure(job, err as Error, timedOut);
     } finally {
-      if (this.currentJobId === job.id) {
-        this.currentJobId = null;
-      }
+      this.activeJobs.delete(job.id);
     }
   }
 
@@ -217,12 +221,17 @@ export class Worker {
     const exhausted = job.attempt_count >= job.max_attempts;
     const nextRunAt = exhausted ? null : new Date(Date.now() + backoffMs);
 
-    const { newStatus, updatedJob } = await this.repo.markFailedOrDead(
+    const outcome = await this.repo.markFailedOrDead(
       job,
       errorMessage,
       timedOut,
-      nextRunAt
+      nextRunAt,
+      this.workerId,
+      job.attempt_count
     );
+
+    if (!outcome) return;
+    const { newStatus, updatedJob } = outcome;
 
     try {
       if (newStatus === "dead") {

@@ -83,31 +83,22 @@ export class JobsRepository {
       ? new Date(input.runAt)
       : new Date(Date.now() + (input.delayMs ?? 0));
 
-    let initialStatus: JobStatus = "queued";
-    if (input.parentJobId) {
-      const parentRes = await this.pool.query<Pick<JobRow, "id" | "status">>(
-        `SELECT id, status FROM jobs WHERE id = $1`,
-        [input.parentJobId]
-      );
-      if (parentRes.rowCount === 0) {
-        throw new Error(`Parent job ${input.parentJobId} not found`);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      let initialStatus: JobStatus = "queued";
+      if (input.parentJobId) {
+        const parentRes = await client.query<Pick<JobRow, "id" | "status">>(
+          `SELECT id, status FROM jobs WHERE id = $1 FOR UPDATE`, [input.parentJobId]
+        );
+        if (parentRes.rowCount === 0) throw new Error(`Parent job ${input.parentJobId} not found`);
+        if (parentRes.rows[0].status !== "succeeded") initialStatus = "pending";
       }
-      if (parentRes.rows[0].status !== "succeeded") {
-        initialStatus = "pending";
+      if (input.idempotencyKey) {
+        const existing = await client.query<JobRow>(`SELECT * FROM jobs WHERE idempotency_key = $1`, [input.idempotencyKey]);
+        if ((existing.rowCount ?? 0) > 0) { await client.query("COMMIT"); return { job: existing.rows[0], deduplicated: true }; }
       }
-    }
-
-    if (input.idempotencyKey) {
-      const existing = await this.pool.query<JobRow>(
-        `SELECT * FROM jobs WHERE idempotency_key = $1`,
-        [input.idempotencyKey]
-      );
-      if ((existing.rowCount ?? 0) > 0) {
-        return { job: existing.rows[0], deduplicated: true };
-      }
-    }
-
-    const res = await this.pool.query<JobRow>(
+      const res = await client.query<JobRow>(
       `INSERT INTO jobs (
          type, payload, idempotency_key, status, priority, run_at,
          timeout_ms, max_attempts, parent_job_id
@@ -126,22 +117,25 @@ export class JobsRepository {
         input.maxAttempts,
         input.parentJobId ?? null,
       ]
-    );
+      );
 
-    if ((res.rowCount ?? 0) === 0 && input.idempotencyKey) {
-      const existing = await this.pool.query<JobRow>(
+      if ((res.rowCount ?? 0) === 0 && input.idempotencyKey) {
+        const existing = await client.query<JobRow>(
         `SELECT * FROM jobs WHERE idempotency_key = $1`,
         [input.idempotencyKey]
-      );
-      return { job: existing.rows[0], deduplicated: true };
-    }
-
-    return { job: res.rows[0], deduplicated: false };
+        );
+        await client.query("COMMIT");
+        return { job: existing.rows[0], deduplicated: true };
+      }
+      await client.query("COMMIT");
+      return { job: res.rows[0], deduplicated: false };
+    } catch (err) { await client.query("ROLLBACK"); throw err; }
+    finally { client.release(); }
   }
 
   async markEnqueued(jobId: string): Promise<void> {
     await this.pool.query(
-      `UPDATE jobs SET enqueued_at = NOW(), updated_at = NOW() WHERE id = $1`,
+      `UPDATE jobs SET enqueued_at = NOW(), updated_at = NOW() WHERE id = $1 AND status = 'queued'`,
       [jobId]
     );
   }
@@ -264,12 +258,13 @@ export class JobsRepository {
   async markSucceeded(
     jobId: string,
     attemptNumber: number,
+    workerId: string,
     result: Record<string, unknown>
-  ): Promise<JobRow[]> {
+  ): Promise<JobRow[] | null> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(
+      const completed = await client.query(
         `UPDATE jobs
          SET status = 'succeeded',
              result = $2::jsonb,
@@ -278,9 +273,10 @@ export class JobsRepository {
              lease_expires_at = NULL,
              completed_at = NOW(),
              updated_at = NOW()
-         WHERE id = $1`,
-        [jobId, JSON.stringify(result)]
+         WHERE id = $1 AND status = 'running' AND worker_id = $3 AND attempt_count = $4`,
+        [jobId, JSON.stringify(result), workerId, attemptNumber]
       );
+      if ((completed.rowCount ?? 0) === 0) { await client.query("ROLLBACK"); return null; }
       await client.query(
         `UPDATE job_attempts
          SET status = 'succeeded', finished_at = NOW()
@@ -310,8 +306,10 @@ export class JobsRepository {
     job: JobRow,
     errorMessage: string,
     timedOut: boolean,
-    nextRunAt: Date | null
-  ): Promise<{ newStatus: "queued" | "dead"; updatedJob: JobRow }> {
+    nextRunAt: Date | null,
+    workerId: string,
+    attemptNumber: number
+  ): Promise<{ newStatus: "queued" | "dead"; updatedJob: JobRow } | null> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -328,10 +326,11 @@ export class JobsRepository {
              enqueued_at = NULL,
              completed_at = CASE WHEN $2 = 'dead' THEN NOW() ELSE NULL END,
              updated_at = NOW()
-         WHERE id = $1
+         WHERE id = $1 AND status = 'running' AND worker_id = $5 AND attempt_count = $6
          RETURNING *`,
-        [job.id, newStatus, errorMessage.slice(0, 2000), nextRunAt?.toISOString() ?? null]
+        [job.id, newStatus, errorMessage.slice(0, 2000), nextRunAt?.toISOString() ?? null, workerId, attemptNumber]
       );
+      if ((res.rowCount ?? 0) === 0) { await client.query("ROLLBACK"); return null; }
 
       await client.query(
         `UPDATE job_attempts
@@ -389,6 +388,14 @@ export class JobsRepository {
        ORDER BY priority DESC, run_at ASC
        LIMIT $1`,
       [limit]
+    );
+    return res.rows;
+  }
+
+  async findQueuedJobs(limit = 500): Promise<JobRow[]> {
+    const res = await this.pool.query<JobRow>(
+      `SELECT * FROM jobs WHERE status = 'queued' AND run_at <= NOW()
+       ORDER BY priority DESC, run_at ASC LIMIT $1`, [limit]
     );
     return res.rows;
   }

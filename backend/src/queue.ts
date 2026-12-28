@@ -47,6 +47,21 @@ export class RedisQueue {
     }
   }
 
+  async ensureEnqueued(jobId: string, priority: number, runAtMs: number): Promise<boolean> {
+    const script = `
+      for i = 1, 3 do if redis.call('LPOS', KEYS[i], ARGV[1]) then return 0 end end
+      if redis.call('ZSCORE', KEYS[4], ARGV[1]) or redis.call('ZSCORE', KEYS[5], ARGV[1]) then return 0 end
+      redis.call('HSET', KEYS[6], ARGV[1], ARGV[2])
+      if tonumber(ARGV[3]) > tonumber(ARGV[4]) + 50 then redis.call('ZADD', KEYS[4], ARGV[3], ARGV[1])
+      else redis.call('RPUSH', KEYS[tonumber(ARGV[2]) == 2 and 3 or (tonumber(ARGV[2]) == 0 and 1 or 2)], ARGV[1]) end
+      return 1
+    `;
+    const added = await this.client.eval(script, 6, QUEUE_KEYS.p0, QUEUE_KEYS.p1, QUEUE_KEYS.p2,
+      QUEUE_KEYS.delayed, QUEUE_KEYS.processing, QUEUE_KEYS.priorities,
+      jobId, String(priority), String(runAtMs), String(Date.now()));
+    return Number(added) === 1;
+  }
+
   async claim(leaseMs: number): Promise<string | null> {
     const leaseExpiresAt = Date.now() + leaseMs;
     return this.client.fsClaimJob(
